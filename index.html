@@ -302,6 +302,40 @@
       return closestResult || { km: '--.---', kmNum: 0, lineKey: 'r16' };
     }
 
+    // Rilevamento chilometrica al clic/tocco sulla tratta con popup temporaneo
+    map.on('click', (e) => {
+      if (geojsonList.length === 0) return;
+
+      const clickResult = getProgressivaKm(e.lngLat.lat, e.lngLat.lng, geojsonList);
+      if (!clickResult || !clickResult.snappedCoords) return;
+
+      if (currentClickPopup) {
+        currentClickPopup.remove();
+        currentClickPopup = null;
+      }
+      if (popupTimer) {
+        clearTimeout(popupTimer);
+        popupTimer = null;
+      }
+
+      currentClickPopup = new maplibregl.Popup({ closeButton: false, offset: 12 })
+        .setLngLat(clickResult.snappedCoords)
+        .setHTML(
+          `<div style="font-family: Arial, sans-serif; font-size: 14px; font-weight: bold; color: #0066cc; text-align: center;">` +
+          `Linea ${clickResult.lineKey.toUpperCase()}<br>` +
+          `<span style="color: #333333; font-size: 16px;">Km ${clickResult.km}</span>` +
+          `</div>`
+        )
+        .addTo(map);
+
+      popupTimer = setTimeout(() => {
+        if (currentClickPopup) {
+          currentClickPopup.remove();
+          currentClickPopup = null;
+        }
+      }, 5000);
+    });
+
     // Il GPS continua a tracciare la progressiva reale in movimento in background
     function onLocationFound(e) {
       const lat = e.coords.latitude;
