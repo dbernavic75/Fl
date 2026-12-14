@@ -241,16 +241,26 @@
       Promise.all([
         fetch('geojson/r16.geojson').then(res => res.json()),
         fetch('geojson/r17.geojson').then(res => res.json()),
-        fetch('geojson/r27.geojson').then(res => res.json())
+        fetch('geojson/r27.geojson').then(res => res.json()),
+        fetch('geojson/re1.geojson').then(res => res.json()),
+        fetch('geojson/re54.geojson').then(res => res.json())
       ])
-      .then(([data16, data17, data27]) => {
+      .then(([data16, data17, data27, dataRe1, dataRe54]) => {
         geojsonList = [
           { key: 'r16', data: data16 },
           { key: 'r17', data: data17 },
-          { key: 'r27', data: data27 }
+          { key: 'r27', data: data27 },
+          { key: 're1', data: dataRe1 },
+          { key: 're54', data: dataRe54 }
         ];
 
-        let allFeatures = [...data16.features, ...data17.features, ...data27.features];
+        let allFeatures = [
+          ...data16.features,
+          ...data17.features,
+          ...data27.features,
+          ...dataRe1.features,
+          ...dataRe54.features
+        ];
         const visualCollection = { type: 'FeatureCollection', features: allFeatures };
 
         map.addSource('route', { type: 'geojson', data: visualCollection });
