@@ -243,15 +243,17 @@
         fetch('geojson/r17.geojson').then(res => res.json()),
         fetch('geojson/r27.geojson').then(res => res.json()),
         fetch('geojson/re1.geojson').then(res => res.json()),
-        fetch('geojson/re54.geojson').then(res => res.json())
+        fetch('geojson/re54.geojson').then(res => res.json()),
+        fetch('geojson/s4.geojson').then(res => res.json())
       ])
-      .then(([data16, data17, data27, dataRe1, dataRe54]) => {
+      .then(([data16, data17, data27, dataRe1, dataRe54, dataS4]) => {
         geojsonList = [
           { key: 'r16', data: data16 },
           { key: 'r17', data: data17 },
           { key: 'r27', data: data27 },
           { key: 're1', data: dataRe1 },
-          { key: 're54', data: dataRe54 }
+          { key: 're54', data: dataRe54 },
+          { key: 's4', data: dataS4 }
         ];
 
         let allFeatures = [
@@ -259,7 +261,8 @@
           ...data17.features,
           ...data27.features,
           ...dataRe1.features,
-          ...dataRe54.features
+          ...dataRe54.features,
+          ...dataS4.features
         ];
         const visualCollection = { type: 'FeatureCollection', features: allFeatures };
 
