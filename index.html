@@ -34,7 +34,7 @@
       position: absolute;
       bottom: 20px;
       left: 20px;
-      z-index: 30;
+      z-index: 40;
       background-color: rgba(255, 255, 255, 0.95);
       border: 2px solid #0066cc;
       border-radius: 8px;
@@ -101,12 +101,31 @@
       height: auto !important;
     }
 
+    /* Riquadro FL Interattivo a Schermo Intero */
+    #fl-interactive-container {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 26;
+      background: #0f172a;
+      display: none;
+    }
+
+    #fl-interactive-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
     /* Pulsantiera di controllo in alto a destra */
     .controls-container {
       position: absolute;
       top: 10px;
       right: 10px;
-      z-index: 35;
+      z-index: 45;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -152,6 +171,11 @@
     </div>
   </div>
 
+  <!-- Riquadro FL Interattivo -->
+  <div id="fl-interactive-container">
+    <iframe id="fl-interactive-frame" src="fl_interattivo.html" title="FL Interattivo"></iframe>
+  </div>
+
   <!-- Display Chilometrica GPS (Sempre attivo) -->
   <div id="display-km">
     <div id="km-text">Km --.---</div>
@@ -159,7 +183,8 @@
   </div>
   
   <div class="controls-container">
-    <button id="toggle-view-btn" class="gps-btn">📖 Mostra Fascicolo Linea</button>
+    <button id="toggle-view-btn" class="gps-btn">📖 Consultazione FL</button>
+    <button id="toggle-interactive-btn" class="gps-btn">⚡ FL interattivo</button>
     <button id="lock-btn" class="gps-btn active">🧭 Mappa Orientata: ON</button>
     <button id="recenter-btn" class="gps-btn">🎯 Centra Posizione</button>
   </div>
@@ -171,7 +196,7 @@
     let geojsonList = [];
     let pdfDoc = null;
     let isPdfRendered = false;
-    let viewMode = 0; // 0 = Solo Mappa, 1 = PDF Schermo Intero
+    let viewMode = 0; // 0 = Solo Mappa, 1 = Consultazione FL, 2 = FL Interattivo
 
     const map = new maplibregl.Map({
       container: 'map',
@@ -189,8 +214,35 @@
     let userMarker = new maplibregl.Marker({ element: userMarkerElement }).setLngLat([9.20, 45.66]).addTo(map);
 
     let lastCoords = null;
+    let lastRealKmData = null;
     let currentClickPopup = null;
     let popupTimer = null;
+
+    const flFrame = document.getElementById('fl-interactive-frame');
+
+    function sendRealKmToInteractive(kmNum, lineKey, source = 'gps') {
+      if (typeof kmNum !== 'number' || Number.isNaN(kmNum)) return;
+      const payload = {
+        type: 'REAL_KM_UPDATE',
+        km: kmNum,
+        lineKey: lineKey || '',
+        source: source,
+        timestamp: Date.now()
+      };
+      lastRealKmData = payload;
+      try {
+        localStorage.setItem('fl_real_km', JSON.stringify(payload));
+      } catch (err) {}
+      if (flFrame && flFrame.contentWindow) {
+        flFrame.contentWindow.postMessage(payload, '*');
+      }
+    }
+
+    flFrame.addEventListener('load', () => {
+      if (lastRealKmData) {
+        flFrame.contentWindow.postMessage(lastRealKmData, '*');
+      }
+    });
 
     // Caricamento del file PDF ed elaborazione di tutte le pagine in sequenza
     pdfjsLib.getDocument('fl_fnm.pdf').promise.then(async function(pdfDoc_) {
@@ -346,9 +398,16 @@
       userMarker.setLngLat([lon, lat]);
       lastCoords = { lat, lon };
 
+      if (typeof e.coords.accuracy === 'number') {
+        document.getElementById('accuracy-text').innerText = `Accuratezza GPS: ${Math.round(e.coords.accuracy)} m`;
+      }
+
       if (geojsonList.length > 0) {
         const resultGps = getProgressivaKm(lat, lon, geojsonList);
         document.getElementById('km-text').innerText = `Km ${resultGps.km}`;
+        if (resultGps.km !== '--.---') {
+          sendRealKmToInteractive(resultGps.kmNum, resultGps.lineKey, 'gps');
+        }
       }
 
       if (followMode && viewMode === 0) {
@@ -360,31 +419,55 @@
       navigator.geolocation.watchPosition(onLocationFound, () => {}, { enableHighAccuracy: true });
     }
 
-    // Gestione del pulsante di passaggio tra Mappa e Fascicolo Linea PDF
+    // Gestione dei pulsanti di passaggio tra Mappa, Consultazione FL e FL Interattivo
     const toggleViewBtn = document.getElementById('toggle-view-btn');
+    const toggleInteractiveBtn = document.getElementById('toggle-interactive-btn');
     const pdfContainer = document.getElementById('pdf-viewer-container');
+    const flInteractiveContainer = document.getElementById('fl-interactive-container');
     const lockBtn = document.getElementById('lock-btn');
     const recenterBtn = document.getElementById('recenter-btn');
 
-    toggleViewBtn.addEventListener('click', () => {
-      viewMode = viewMode === 0 ? 1 : 0;
-
+    function applyViewMode() {
       if (viewMode === 0) {
-        // Modalità Mappa: mostra tutti i pulsanti e nasconde il PDF
         pdfContainer.style.display = 'none';
+        flInteractiveContainer.style.display = 'none';
+        toggleViewBtn.style.display = 'block';
+        toggleInteractiveBtn.style.display = 'block';
         lockBtn.style.display = 'block';
         recenterBtn.style.display = 'block';
-        toggleViewBtn.innerText = '📖 Mostra Fascicolo Linea';
-      } else {
-        // Modalità Fascicolo Linea: mostra schermo intero PDF e nasconde gli altri pulsanti
+        toggleViewBtn.innerText = '📖 Consultazione FL';
+        toggleInteractiveBtn.innerText = '⚡ FL interattivo';
+      } else if (viewMode === 1) {
         pdfContainer.style.display = 'flex';
+        flInteractiveContainer.style.display = 'none';
+        toggleViewBtn.style.display = 'block';
+        toggleInteractiveBtn.style.display = 'none';
         lockBtn.style.display = 'none';
         recenterBtn.style.display = 'none';
         toggleViewBtn.innerText = '🗺️ Mostra Mappa';
-        
-        // Avvia il rendering completo di tutte le pagine se non è già stato fatto
         renderAllPdfPages();
+      } else if (viewMode === 2) {
+        pdfContainer.style.display = 'none';
+        flInteractiveContainer.style.display = 'block';
+        toggleViewBtn.style.display = 'none';
+        toggleInteractiveBtn.style.display = 'block';
+        lockBtn.style.display = 'none';
+        recenterBtn.style.display = 'none';
+        toggleInteractiveBtn.innerText = '🗺️ Mostra Mappa';
+        if (lastRealKmData && flFrame.contentWindow) {
+          flFrame.contentWindow.postMessage(lastRealKmData, '*');
+        }
       }
+    }
+
+    toggleViewBtn.addEventListener('click', () => {
+      viewMode = viewMode === 1 ? 0 : 1;
+      applyViewMode();
+    });
+
+    toggleInteractiveBtn.addEventListener('click', () => {
+      viewMode = viewMode === 2 ? 0 : 2;
+      applyViewMode();
     });
 
     lockBtn.addEventListener('click', (e) => {
