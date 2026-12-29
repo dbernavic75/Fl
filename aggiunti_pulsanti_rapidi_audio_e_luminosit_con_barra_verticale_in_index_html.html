@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mappa GeoJSON & Fascicolo Linea PDF</title>
+  
+  <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
+  
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  </script>
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+
+    #map {
+      height: 100vh;
+      width: 100%;
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 1;
+    }
+
+    /* Overlay per regolazione luminosità schermo (non blocca i tocchi) */
+    #brightness-overlay {
+      position: fixed;
+      inset: 0;
+      background-color: #000000;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 100;
+      transition: opacity 0.15s ease;
+    }
+
+    /* Display Chilometrica GPS (Sempre visibile in alto a sinistra, compatto) */
+    #display-km {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 40;
+      background-color: rgba(255, 255, 255, 0.95);
+      border: 2px solid #0066cc;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-weight: bold;
+      font-size: 14px;
+      line-height: 1.2;
+      color: #333333;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.28);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      max-width: 145px;
+      box-sizing: border-box;
+    }
+
+    .accuracy-info {
+      font-size: 10px;
+      color: #666666;
+      font-weight: normal;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Contenitore PDF a Schermo Intero */
+    #pdf-viewer-container {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 25;
+      background: #ffffff;
+      display: none; /* Nascosto di default */
+      flex-direction: column;
+    }
+
+    #pdf-header {
+      background-color: #0066cc;
+      color: #ffffff;
+      padding: 12px 16px;
+      font-size: 15px;
+      font-weight: bold;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+    }
+
+    #pdf-canvas-wrapper {
+      position: relative;
+      width: 100%;
+      height: calc(100vh - 50px);
+      overflow-y: auto;
+      overflow-x: hidden;
+      background: #e0e0e0;
+      padding: 20px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .pdf-page-canvas {
+      display: block;
+      background: white;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+      max-width: 95%;
+      height: auto !important;
+    }
+
+    /* Riquadro FL Interattivo a Schermo Intero */
+    #fl-interactive-container {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 26;
+      background: #0f172a;
+      display: none;
+    }
+
+    #fl-interactive-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+    }
+
+    /* Pulsantiera di controllo in alto a destra (non si sovrappone al display GPS) */
+    .controls-container {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      z-index: 45;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: flex-end;
+      max-width: calc(100vw - 170px);
+    }
+
+    .gps-btn {
+      background-color: #ffffff;
+      border: 2px solid rgba(0,0,0,0.2);
+      border-radius: 6px;
+      padding: 7px 10px;
+      cursor: pointer;
+      font-weight: bold;
+      font-size: 12px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+      width: auto;
+      max-width: 100%;
+      box-sizing: border-box;
+      text-align: center;
+      white-space: nowrap;
+    }
+    .gps-btn.active {
+      background-color: #0078FF;
+      color: white;
+    }
+
+    /* Pulsante Impostazioni (Ingranaggio) sempre visibile */
+    #settings-btn,
+    #quick-volume-btn,
+    #quick-brightness-btn {
+      width: auto;
+      padding: 6px 10px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+
+    .quick-tools-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      position: relative;
+    }
+
+    /* Popup barra verticale rapida (Audio / Luminosità) */
+    .quick-slider-popup {
+      position: absolute;
+      top: 100%;
+      right: 0;
+      margin-top: 6px;
+      background-color: rgba(255, 255, 255, 0.98);
+      border: 2px solid #0066cc;
+      border-radius: 10px;
+      padding: 10px 8px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      z-index: 60;
+      min-width: 52px;
+    }
+
+    .quick-slider-popup.open {
+      display: flex;
+    }
+
+    .quick-slider-label {
+      font-size: 12px;
+      font-weight: bold;
+      font-family: monospace;
+      color: #0f172a;
+      background: #e2e8f0;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+
+    .quick-vertical-range-wrap {
+      height: 130px;
+      width: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .quick-vertical-range {
+      width: 120px;
+      height: 24px;
+      transform: rotate(-90deg);
+      cursor: pointer;
+      accent-color: #0066cc;
+    }
+
+    /* Finestra Modale Impostazioni */
+    #settings-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background-color: rgba(15, 23, 42, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .settings-card {
+      background-color: #ffffff;
+      color: #1e293b;
+      border-radius: 14px;
+      width: 100%;
+      max-width: 360px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+      border: 1px solid #cbd5e1;
+      overflow: hidden;
+    }
+
+    .settings-header {
+      background-color: #0066cc;
+      color: #ffffff;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: bold;
+      font-size: 16px;
+    }
+
+    .settings-close-btn {
+      background: transparent;
+      border: none;
+      color: #ffffff;
+      font-size: 20px;
+      font-weight: bold;
+      cursor: pointer;
+      line-height: 1;
+      padding: 2px 6px;
+    }
+
+    .settings-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .setting-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .setting-label-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+      font-weight: bold;
+      color: #334155;
+    }
+
+    .setting-value-badge {
+      background: #e2e8f0;
+      color: #0f172a;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: monospace;
+    }
+
+    .settings-body input[type="range"] {
+      width: 100%;
+      cursor: pointer;
+      accent-color: #0066cc;
+    }
+
+    .settings-body input[type="number"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #94a3b8;
+      border-radius: 8px;
+      font-size: 14px;
+      font-family: monospace;
+      color: #0f172a;
+    }
+
+    .settings-footer {
+      padding: 12px 16px;
+      background-color: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .settings-save-btn {
+      background-color: #0066cc;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-weight: bold;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    .settings-cancel-btn {
+      background-color: #e2e8f0;
+      color: #334155;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-weight: bold;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    .user-dot-marker {
+      width: 16px;
+      height: 16px;
+      background-color: #FF0055;
+      border: 3px solid #FFFFFF;
+      border-radius: 50%;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Overlay luminosità schermo -->
+  <div id="brightness-overlay"></div>
+
+  <div id="map"></div>
+
+  <!-- Finestra PDF a Schermo Intero con Tutte le Pagine Scorribili -->
+  <div id="pdf-viewer-container">
+    <div id="pdf-header">
+      <span id="pdf-title-text">📄 Fascicolo Linea PDF (Completo)</span>
+      <span id="pdf-pages-info" style="font-size: 13px;">Caricamento pagine...</span>
+    </div>
+    <div id="pdf-canvas-wrapper">
+      <!-- Le pagine del PDF verranno generate qui dinamicamente -->
+    </div>
+  </div>
+
+  <!-- Riquadro FL Interattivo -->
+  <div id="fl-interactive-container">
+    <iframe id="fl-interactive-frame" src="fl_interattivo.html" title="FL Interattivo"></iframe>
+  </div>
+
+  <!-- Display Chilometrica GPS (Sempre attivo in alto a sinistra) -->
+  <div id="display-km">
+    <div id="km-text">Km --.---</div>
+    <div id="accuracy-text" class="accuracy-info">Accuratezza GPS: -- m</div>
+  </div>
+  
+  <div class="controls-container">
+    <div class="quick-tools-row">
+      <button id="quick-brightness-btn" class="gps-btn" title="Luminosità rapida" aria-label="Luminosità rapida">☀️</button>
+      <button id="quick-volume-btn" class="gps-btn" title="Volume rapido" aria-label="Volume rapido">🔊</button>
+      <button id="settings-btn" class="gps-btn" title="Impostazioni" aria-label="Impostazioni">⚙️</button>
+
+      <!-- Barra verticale rapida Luminosità -->
+      <div id="quick-brightness-popup" class="quick-slider-popup" role="dialog" aria-label="Regolazione rapida luminosità">
+        <span id="quick-brightness-val" class="quick-slider-label">10</span>
+        <div class="quick-vertical-range-wrap">
+          <input id="quick-brightness-range" class="quick-vertical-range" type="range" min="0" max="10" step="1" value="10">
+        </div>
+        <span style="font-size: 14px;">☀️</span>
+      </div>
+
+      <!-- Barra verticale rapida Audio -->
+      <div id="quick-volume-popup" class="quick-slider-popup" role="dialog" aria-label="Regolazione rapida volume">
+        <span id="quick-volume-val" class="quick-slider-label">8</span>
+        <div class="quick-vertical-range-wrap">
+          <input id="quick-volume-range" class="quick-vertical-range" type="range" min="0" max="10" step="1" value="8">
+        </div>
+        <span id="quick-volume-icon" style="font-size: 14px;">🔊</span>
+      </div>
+    </div>
+    <button id="toggle-view-btn" class="gps-btn">📖 Consultazione FL</button>
+    <button id="toggle-interactive-btn" class="gps-btn">⚡ FL interattivo</button>
+    <button id="lock-btn" class="gps-btn active">🧭 Mappa Orientata: ON</button>
+    <button id="recenter-btn" class="gps-btn">🎯 Centra Posizione</button>
+  </div>
+
+  <!-- Finestra Impostazioni -->
+  <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="settings-card">
+      <div class="settings-header">
+        <span id="settings-modal-title">⚙️ Impostazioni</span>
+        <button id="settings-close-btn" class="settings-close-btn" aria-label="Chiudi">×</button>
+      </div>
+      <div class="settings-body">
+        <!-- Volume da 0 a 10 -->
+        <div class="setting-row">
+          <div class="setting-label-row">
+            <label for="setting-volume">Volume annunci</label>
+            <span id="setting-volume-val" class="setting-value-badge">8 / 10</span>
+          </div>
+          <input type="range" id="setting-volume" min="0" max="10" step="1" value="8">
+        </div>
+
+        <!-- Luminosità schermo da 0 a 10 -->
+        <div class="setting-row">
+          <div class="setting-label-row">
+            <label for="setting-brightness">Luminosità schermo</label>
+            <span id="setting-brightness-val" class="setting-value-badge">10 / 10</span>
+          </div>
+          <input type="range" id="setting-brightness" min="0" max="10" step="1" value="10">
+        </div>
+
+        <!-- Spegnimento monitor in minuti (default 30 minuti) -->
+        <div class="setting-row">
+          <div class="setting-label-row">
+            <label for="setting-screen-timeout">Spegnimento monitor (minuti)</label>
+          </div>
+          <input type="number" id="setting-screen-timeout" min="0" max="1440" step="1" value="30">
+        </div>
+
+        <!-- Distanza dalla stazione per l'annuncio in metri (default 500 m) -->
+        <div class="setting-row">
+          <div class="setting-label-row">
+            <label for="setting-announce-distance">Distanza annuncio stazione (m)</label>
+          </div>
+          <input type="number" id="setting-announce-distance" min="0" max="10000" step="50" value="500">
+        </div>
+      </div>
+      <div class="settings-footer">
+        <button id="settings-cancel-btn" class="settings-cancel-btn">Annulla</button>
+        <button id="settings-save-btn" class="settings-save-btn">Salva</button>
+      </div>
+    </div>
+  </div>
+  
+  <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+  
+  <script>
+    let geojsonList = [];
+    let pdfDoc = null;
+    let isPdfRendered = false;
+    let viewMode = 0; // 0 = Solo Mappa, 1 = Consultazione FL, 2 = FL Interattivo
+
+    // --- GESTIONE IMPOSTAZIONI ---
+    const DEFAULT_SETTINGS = {
+      volume: 8,               // 0 - 10
+      brightness: 10,          // 0 - 10
+      screenTimeoutMin: 30,    // minuti (default 30)
+      announceDistanceM: 500   // metri (default 500)
+    };
+
+    let appSettings = { ...DEFAULT_SETTINGS };
+    try {
+      const savedSettings = localStorage.getItem('fl_app_settings');
+      if (savedSettings) {
+        appSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) };
+      }
+    } catch (err) {}
+
+    const brightnessOverlay = document.getElementById('brightness-overlay');
+    const settingsBtn = document.getElementById('settings-btn');
+    const quickVolumeBtn = document.getElementById('quick-volume-btn');
+    const quickBrightnessBtn = document.getElementById('quick-brightness-btn');
+    const quickVolumePopup = document.getElementById('quick-volume-popup');
+    const quickBrightnessPopup = document.getElementById('quick-brightness-popup');
+    const quickVolumeRange = document.getElementById('quick-volume-range');
+    const quickVolumeVal = document.getElementById('quick-volume-val');
+    const quickVolumeIcon = document.getElementById('quick-volume-icon');
+    const quickBrightnessRange = document.getElementById('quick-brightness-range');
+    const quickBrightnessVal = document.getElementById('quick-brightness-val');
+    const settingsModal = document.getElementById('settings-modal');
+    const settingsCloseBtn = document.getElementById('settings-close-btn');
+    const settingsCancelBtn = document.getElementById('settings-cancel-btn');
+    const settingsSaveBtn = document.getElementById('settings-save-btn');
+    const volumeInput = document.getElementById('setting-volume');
+    const volumeVal = document.getElementById('setting-volume-val');
+    const brightnessInput = document.getElementById('setting-brightness');
+    const brightnessVal = document.getElementById('setting-brightness-val');
+    const screenTimeoutInput = document.getElementById('setting-screen-timeout');
+    const announceDistanceInput = document.getElementById('setting-announce-distance');
+    function updateQuickControlsUI() {
+      const vol = appSettings.volume;
+      const bri = appSettings.brightness;
+      quickVolumeRange.value = vol;
+      quickVolumeVal.innerText = vol;
+      const vIcon = vol === 0 ? '🔇' : (vol <= 4 ? '🔉' : '🔊');
+      quickVolumeIcon.innerText = vIcon;
+      quickVolumeBtn.innerText = vIcon;
+
+      quickBrightnessRange.value = bri;
+      quickBrightnessVal.innerText = bri;
+    }
+
+    function closeQuickPopups() {
+      quickVolumePopup.classList.remove('open');
+      quickBrightnessPopup.classList.remove('open');
+    }
+
+    quickVolumeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !quickVolumePopup.classList.contains('open');
+      closeQuickPopups();
+      if (willOpen) {
+        updateQuickControlsUI();
+        quickVolumePopup.classList.add('open');
+      }
+    });
+
+    quickBrightnessBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !quickBrightnessPopup.classList.contains('open');
+      closeQuickPopups();
+      if (willOpen) {
+        updateQuickControlsUI();
+        quickBrightnessPopup.classList.add('open');
+      }
+    });
+
+    quickVolumePopup.addEventListener('click', (e) => e.stopPropagation());
+    quickBrightnessPopup.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', closeQuickPopups);
+
+    quickVolumeRange.addEventListener('input', () => {
+      appSettings.volume = Math.max(0, Math.min(10, parseInt(quickVolumeRange.value, 10) || 0));
+      updateQuickControlsUI();
+      applyAndSaveSettings();
+    });
+
+    quickBrightnessRange.addEventListener('input', () => {
+      appSettings.brightness = Math.max(0, Math.min(10, parseInt(quickBrightnessRange.value, 10) || 0));
+      updateQuickControlsUI();
+      applyAndSaveSettings();
+    });
+
+    function openSettingsModal() {
+      closeQuickPopups();
+      volumeInput.value = appSettings.volume;
+      volumeVal.innerText = `${appSettings.volume} / 10`;
+      brightnessInput.value = appSettings.brightness;
+      brightnessVal.innerText = `${appSettings.brightness} / 10`;
+      screenTimeoutInput.value = appSettings.screenTimeoutMin;
+      announceDistanceInput.value = appSettings.announceDistanceM;
+      settingsModal.style.display = 'flex';
+    }
+
+    function closeSettingsModal() {
+      applyBrightness(appSettings.brightness);
+      settingsModal.style.display = 'none';
+    }
+
+    settingsBtn.addEventListener('click', openSettingsModal);
+    settingsCloseBtn.addEventListener('click', closeSettingsModal);
+    settingsCancelBtn.addEventListener('click', closeSettingsModal);
+    settingsModal.addEventListener('click', (e) => {
+      if (e.target === settingsModal) closeSettingsModal();
+    });
+
+    volumeInput.addEventListener('input', () => {
+      volumeVal.innerText = `${volumeInput.value} / 10`;
+    });
+
+    brightnessInput.addEventListener('input', () => {
+      brightnessVal.innerText = `${brightnessInput.value} / 10`;
+      applyBrightness(brightnessInput.value);
+    });
+
+    settingsSaveBtn.addEventListener('click', () => {
+      appSettings.volume = Math.max(0, Math.min(10, parseInt(volumeInput.value, 10) || 0));
+      appSettings.brightness = Math.max(0, Math.min(10, parseInt(brightnessInput.value, 10) || 0));
+      appSettings.screenTimeoutMin = Math.max(0, parseInt(screenTimeoutInput.value, 10) || 0);
+      appSettings.announceDistanceM = Math.max(0, parseInt(announceDistanceInput.value, 10) || 0);
+      updateQuickControlsUI();
+      applyAndSaveSettings();
+      settingsModal.style.display = 'none';
+    });
+
+    // Applica luminosità e wake lock iniziali
+    updateQuickControlsUI();
+    applyBrightness(appSettings.brightness);
+    manageScreenWakeLock(appSettings.screenTimeoutMin);
+
+    const map = new maplibregl.Map({
+      container: 'map',
+      style: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+      center: [9.20, 45.66],
+      zoom: 12,
+      pitch: 45
+    });
+
+    let followMode = true;
+    let lastBearing = 0;
+    let userMarkerElement = document.createElement('div');
+    userMarkerElement.className = 'user-dot-marker';
+    
+    let userMarker = new maplibregl.Marker({ element: userMarkerElement }).setLngLat([9.20, 45.66]).addTo(map);
+
+    let lastCoords = null;
+    let lastRealKmData = null;
+    let currentClickPopup = null;
+    let popupTimer = null;
+
+    function sendRealKmToInteractive(kmNum, lineKey, source = 'gps') {
+      if (typeof kmNum !== 'number' || Number.isNaN(kmNum)) return;
+      const payload = {
+        type: 'REAL_KM_UPDATE',
+        km: kmNum,
+        lineKey: lineKey || '',
+        source: source,
+        timestamp: Date.now()
+      };
+      lastRealKmData = payload;
+      try {
+        localStorage.setItem('fl_real_km', JSON.stringify(payload));
+      } catch (err) {}
+      if (flFrame && flFrame.contentWindow) {
+        flFrame.contentWindow.postMessage(payload, '*');
+      }
+    }
+
+    flFrame.addEventListener('load', () => {
+      if (lastRealKmData) {
+        flFrame.contentWindow.postMessage(lastRealKmData, '*');
+      }
+      sendSettingsToInteractive();
+    });
+
+    // Caricamento del file PDF ed elaborazione di tutte le pagine in sequenza
+    pdfjsLib.getDocument('fl_fnm.pdf').promise.then(async function(pdfDoc_) {
+      pdfDoc = pdfDoc_;
+      document.getElementById('pdf-title-text').innerText = "Fascicolo Linea Ufficiale";
+      document.getElementById('pdf-pages-info').innerText = `Totale pagine: ${pdfDoc.numPages}`;
+      console.log("PDF caricato. Pagine totali:", pdfDoc.numPages);
+    }).catch(err => {
+      console.error("Errore apertura PDF:", err);
+      document.getElementById('pdf-title-text').innerText = "Errore caricamento PDF";
+    });
+
+    // Funzione per renderizzare tutte le pagine del PDF una sotto l'altra nel wrapper
+    async function renderAllPdfPages() {
+      if (!pdfDoc || isPdfRendered) return;
+      isPdfRendered = true;
+
+      const wrapper = document.getElementById('pdf-canvas-wrapper');
+      wrapper.innerHTML = ''; // Pulisce eventuali elementi precedenti
+
+      for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+        const page = await pdfDoc.getPage(pageNum);
+        
+        const canvas = document.createElement('canvas');
+        canvas.className = 'pdf-page-canvas';
+        wrapper.appendChild(canvas);
+
+        const containerWidth = wrapper.clientWidth * 0.9;
+        const unscaledViewport = page.getViewport({ scale: 1.0 });
+        
+        // Risoluzione HD per una lettura nitida su PC e smartphone
+        const renderScale = 2.5;
+        const scale = (containerWidth / unscaledViewport.width) * renderScale;
+        const viewport = page.getViewport({ scale: scale });
+
+        canvas.height = viewport.height;
+        canvas.width = viewport.width;
+
+        const context = canvas.getContext('2d');
+        await page.render({
+          canvasContext: context,
+          viewport: viewport
+        }).promise;
+      }
+    }
+
+    map.on('load', () => {
+      Promise.all([
+        fetch('geojson/r16.geojson').then(res => res.json()),
+        fetch('geojson/r17.geojson').then(res => res.json()),
+        fetch('geojson/r27.geojson').then(res => res.json()),
+        fetch('geojson/re1.geojson').then(res => res.json()),
+        fetch('geojson/re54.geojson').then(res => res.json()),
+        fetch('geojson/s4.geojson').then(res => res.json())
+      ])
+      .then(([data16, data17, data27, dataRe1, dataRe54, dataS4]) => {
+        geojsonList = [
+          { key: 'r16', data: data16 },
+          { key: 'r17', data: data17 },
+          { key: 'r27', data: data27 },
+          { key: 're1', data: dataRe1 },
+          { key: 're54', data: dataRe54 },
+          { key: 's4', data: dataS4 }
+        ];
+
+        let allFeatures = [
+          ...data16.features,
+          ...data17.features,
+          ...data27.features,
+          ...dataRe1.features,
+          ...dataRe54.features,
+          ...dataS4.features
+        ];
+        const visualCollection = { type: 'FeatureCollection', features: allFeatures };
+
+        map.addSource('route', { type: 'geojson', data: visualCollection });
+        map.addLayer({
+          id: 'route-line',
+          type: 'line',
+          source: 'route',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: { 'line-color': '#0066cc', 'line-width': 5, 'line-opacity': 0.8 }
+        });
+
+        map.fitBounds(turf.bbox(visualCollection), { padding: 40 });
+      });
+    });
+
+    function getProgressivaKm(userLat, userLon, list) {
+      if (!list || list.length === 0) return { km: '--.---', kmNum: 0, lineKey: 'r16' };
+      const userPt = turf.point([userLon, userLat]);
+      let closestResult = null;
+      let minDistance = Infinity;
+
+      list.forEach(item => {
+        try {
+          const flattened = turf.flatten(item.data);
+          flattened.features.forEach(feat => {
+            const snapped = turf.nearestPointOnLine(feat, userPt);
+            if (snapped.properties.dist < minDistance) {
+              minDistance = snapped.properties.dist;
+              closestResult = {
+                km: snapped.properties.location.toFixed(3),
+                kmNum: snapped.properties.location,
+                snappedCoords: snapped.geometry.coordinates,
+                lineKey: item.key
+              };
+            }
+          });
+        } catch (err) {}
+      });
+      return closestResult || { km: '--.---', kmNum: 0, lineKey: 'r16' };
+    }
+
+    // Rilevamento chilometrica al clic/tocco sulla tratta con popup temporaneo
+    map.on('click', (e) => {
+      if (geojsonList.length === 0) return;
+
+      const clickResult = getProgressivaKm(e.lngLat.lat, e.lngLat.lng, geojsonList);
+      if (!clickResult || !clickResult.snappedCoords) return;
+
+      if (currentClickPopup) {
+        currentClickPopup.remove();
+        currentClickPopup = null;
+      }
+      if (popupTimer) {
+        clearTimeout(popupTimer);
+        popupTimer = null;
+      }
+
+      currentClickPopup = new maplibregl.Popup({ closeButton: false, offset: 12 })
+        .setLngLat(clickResult.snappedCoords)
+        .setHTML(
+          `<div style="font-family: Arial, sans-serif; font-size: 14px; font-weight: bold; color: #0066cc; text-align: center;">` +
+          `Linea ${clickResult.lineKey.toUpperCase()}<br>` +
+          `<span style="color: #333333; font-size: 16px;">Km ${clickResult.km}</span>` +
+          `</div>`
+        )
+        .addTo(map);
+
+      popupTimer = setTimeout(() => {
+        if (currentClickPopup) {
+          currentClickPopup.remove();
+          currentClickPopup = null;
+        }
+      }, 5000);
+    });
+
+    // Il GPS continua a tracciare la progressiva reale in movimento in background
+    function onLocationFound(e) {
+      const lat = e.coords.latitude;
+      const lon = e.coords.longitude;
+      userMarker.setLngLat([lon, lat]);
+      lastCoords = { lat, lon };
+
+      if (typeof e.coords.accuracy === 'number') {
+        document.getElementById('accuracy-text').innerText = `Accuratezza GPS: ${Math.round(e.coords.accuracy)} m`;
+      }
+
+      if (geojsonList.length > 0) {
+        const resultGps = getProgressivaKm(lat, lon, geojsonList);
+        document.getElementById('km-text').innerText = `Km ${resultGps.km}`;
+        if (resultGps.km !== '--.---') {
+          sendRealKmToInteractive(resultGps.kmNum, resultGps.lineKey, 'gps');
+        }
+      }
+
+      if (followMode && viewMode === 0) {
+        map.easeTo({ center: [lon, lat], duration: 1000 });
+      }
+    }
+
+    if ('geolocation' in navigator) {
+      navigator.geolocation.watchPosition(onLocationFound, () => {}, { enableHighAccuracy: true });
+    }
+
+    // Gestione dei pulsanti di passaggio tra Mappa, Consultazione FL e FL Interattivo
+    const toggleViewBtn = document.getElementById('toggle-view-btn');
+    const toggleInteractiveBtn = document.getElementById('toggle-interactive-btn');
+    const pdfContainer = document.getElementById('pdf-viewer-container');
+    const flInteractiveContainer = document.getElementById('fl-interactive-container');
+    const lockBtn = document.getElementById('lock-btn');
+    const recenterBtn = document.getElementById('recenter-btn');
+
+    function applyViewMode() {
+      if (viewMode === 0) {
+        pdfContainer.style.display = 'none';
+        flInteractiveContainer.style.display = 'none';
+        toggleViewBtn.style.display = 'block';
+        toggleInteractiveBtn.style.display = 'block';
+        lockBtn.style.display = 'block';
+        recenterBtn.style.display = 'block';
+        toggleViewBtn.innerText = '📖 Consultazione FL';
+        toggleInteractiveBtn.innerText = '⚡ FL interattivo';
+      } else if (viewMode === 1) {
+        pdfContainer.style.display = 'flex';
+        flInteractiveContainer.style.display = 'none';
+        toggleViewBtn.style.display = 'block';
+        toggleInteractiveBtn.style.display = 'none';
+        lockBtn.style.display = 'none';
+        recenterBtn.style.display = 'none';
+        toggleViewBtn.innerText = '🗺️ Mostra Mappa';
+        renderAllPdfPages();
+      } else if (viewMode === 2) {
+        pdfContainer.style.display = 'none';
+        flInteractiveContainer.style.display = 'block';
+        toggleViewBtn.style.display = 'none';
+        toggleInteractiveBtn.style.display = 'block';
+        lockBtn.style.display = 'none';
+        recenterBtn.style.display = 'none';
+        toggleInteractiveBtn.innerText = '🗺️ Mostra Mappa';
+        if (lastRealKmData && flFrame.contentWindow) {
+          flFrame.contentWindow.postMessage(lastRealKmData, '*');
+        }
+        sendSettingsToInteractive();
+      }
+    }
+
+    toggleViewBtn.addEventListener('click', () => {
+      viewMode = viewMode === 1 ? 0 : 1;
+      applyViewMode();
+    });
+
+    toggleInteractiveBtn.addEventListener('click', () => {
+      viewMode = viewMode === 2 ? 0 : 2;
+      applyViewMode();
+    });
+
+    lockBtn.addEventListener('click', (e) => {
+      followMode = !followMode;
+      e.target.classList.toggle('active', followMode);
+      e.target.innerText = followMode ? '🧭 Mappa Orientata: ON' : '🧭 Mappa Orientata: OFF';
+    });
+
+    recenterBtn.addEventListener('click', () => {
+      if (lastCoords) {
+        map.flyTo({ center: [lastCoords.lon, lastCoords.lat], zoom: 15, essential: true });
+      }
+    });
+  </script>
+
+</body>
+</html>
