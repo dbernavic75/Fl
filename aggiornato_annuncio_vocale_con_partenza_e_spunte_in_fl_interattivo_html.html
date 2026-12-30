@@ -1,0 +1,1313 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulatore Scorrimento Progressive PDF</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- PDF.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            user-select: none;
+        }
+        /* Linea orizzontale sottile e trasparente */
+        #horizontal-cursor {
+            pointer-events: none;
+            will-change: top;
+        }
+        /* Adatta l'intera pagina PDF all'altezza visibile */
+        #pdf-canvas {
+            max-height: calc(100vh - 250px);
+            width: auto;
+            max-width: 100%;
+            height: auto;
+        }
+        /* Modalità schermo intero del PDF */
+        body.pdf-fullscreen header,
+        body.pdf-fullscreen aside,
+        body.pdf-fullscreen footer,
+        body.pdf-fullscreen #fullscreen-btn {
+            display: none !important;
+        }
+        body.pdf-fullscreen #viewer-container {
+            padding: 4px !important;
+            height: 100vh;
+        }
+        body.pdf-fullscreen #pdf-canvas {
+            max-height: calc(100vh - 8px) !important;
+        }
+        body.pdf-fullscreen #exit-fullscreen-btn {
+            display: inline-flex !important;
+        }
+        /* Barra di scorrimento personalizzata */
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #2563eb;
+            cursor: pointer;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+        }
+        /* Nascondi scrollbar su elementi secondari */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex flex-col overflow-x-hidden overflow-y-auto">
+
+    <!-- Barra superiore -->
+    <header class="bg-slate-800 border-b border-slate-700 px-3 sm:px-4 py-2.5 flex flex-col lg:flex-row lg:items-start justify-between gap-2.5 shrink-0 z-20 w-full overflow-hidden">
+        <!-- Spazio riservato alla finestrella GPS in alto a sinistra -->
+        <div class="flex items-center gap-2.5 shrink-0">
+            <div class="w-[160px] sm:w-[200px] h-9 shrink-0" aria-hidden="true"></div>
+            <!-- Badge ricezione Live -->
+            <div id="live-badge" class="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-700/80 text-slate-300 text-[11px] font-medium border border-slate-600 shrink-0">
+                <span id="live-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+                <span id="live-text">In attesa dati Live</span>
+            </div>
+        </div>
+
+        <!-- Pannello pulsanti strutturato su 3 righe allineate a sinistra e contenute nello schermo -->
+        <div class="flex flex-col gap-1.5 items-start w-full lg:w-auto min-w-0">
+            <!-- Riga 1: Carica FL (fl_fnm.pdf), Apri altro PDF, GPS, Simulazione -->
+            <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 max-w-full">
+                <button id="load-fl-btn" type="button" class="px-2.5 sm:px-3 py-1.5 bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap">
+                    <span>Carica FL</span>
+                </button>
+
+                <label class="cursor-pointer px-2.5 sm:px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap">
+                    <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+                    </svg>
+                    <span>Apri PDF</span>
+                    <input type="file" id="pdf-input" accept="application/pdf" class="hidden">
+                </label>
+
+                <button id="gps-mode-btn" type="button" class="px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap" title="Attiva chilometrica GPS reale">
+                    <span>📡</span>
+                    <span>GPS</span>
+                </button>
+
+                <button id="sim-mode-btn" type="button" class="px-2.5 sm:px-3 py-1.5 bg-slate-600 hover:bg-slate-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap" title="Attiva modalità simulazione">
+                    <span>▶</span>
+                    <span>Simulazione</span>
+                </button>
+            </div>
+
+            <!-- Controlli abilitati dopo il caricamento del PDF (Righe 2 e 3) -->
+            <div id="controls-panel" class="flex flex-col gap-1.5 items-start w-full opacity-50 pointer-events-none transition-opacity">
+                <!-- Riga 2: Avvia/Pausa, Velocità e Reset (Avvia e Velocità attivi solo in Simulazione) -->
+                <div class="flex flex-wrap items-center gap-2 max-w-full">
+                    <button id="play-pause-btn" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1 disabled:opacity-40 disabled:pointer-events-none" disabled>
+                        <span id="play-icon">▶</span>
+                        <span id="play-label">Avvia</span>
+                    </button>
+
+                    <div id="speed-control-box" class="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 transition-opacity">
+                        <span class="text-[11px] text-slate-400">Vel.</span>
+                        <input type="number" id="speed-input" value="60" min="5" max="300" step="5" class="w-14 bg-transparent text-xs font-mono text-center text-white focus:outline-none disabled:opacity-40">
+                        <span class="text-[11px] text-slate-400">km/h</span>
+                    </div>
+
+                    <button id="reset-btn" class="px-3.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs sm:text-sm font-medium rounded-lg transition" title="Torna all'inizio">
+                        ↺ Reset
+                    </button>
+                </div>
+
+                <!-- Riga 3: Navigazione pagine e selettore fiancata/blocco -->
+                <div class="flex flex-nowrap items-center gap-2 max-w-full min-w-0">
+                    <div class="flex items-center bg-slate-900 rounded-lg border border-slate-700 p-0.5 shrink-0">
+                        <button id="prev-page" class="px-3 py-1 hover:bg-slate-700 rounded text-xs font-medium transition" title="Pagina precedente">◀</button>
+                        <button id="page-indicator" type="button" class="px-3 py-1 text-xs font-mono text-slate-300 hover:bg-slate-800 rounded transition cursor-pointer" title="Clicca per inserire il numero di pagina">0 / 0</button>
+                        <input id="page-input" type="number" min="1" step="1" class="hidden w-16 bg-slate-950 border border-blue-500 text-white text-xs font-mono text-center rounded px-1.5 py-0.5 focus:outline-none" aria-label="Numero pagina">
+                        <button id="next-page" class="px-3 py-1 hover:bg-slate-700 rounded text-xs font-medium transition" title="Pagina successiva">▶</button>
+                    </div>
+
+                    <select id="section-select" class="bg-slate-900 border border-slate-700 text-slate-200 text-xs rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-blue-500 hidden min-w-0 flex-1 max-w-[220px] sm:max-w-[280px] truncate">
+                    </select>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Area centrale -->
+    <main class="flex-1 flex overflow-hidden relative">
+        <!-- Area PDF -->
+        <div id="viewer-container" class="flex-1 overflow-auto bg-slate-950 flex flex-col items-center justify-center p-2 relative">
+            <!-- Stato vuoto iniziale -->
+            <div id="empty-state" class="my-auto text-center max-w-md p-8 rounded-2xl bg-slate-900/80 border border-slate-800 shadow-xl">
+                <div class="w-14 h-14 mx-auto mb-4 rounded-2xl bg-blue-600/20 text-blue-400 flex items-center justify-center">
+                    <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                    </svg>
+                </div>
+                <h2 class="text-lg font-semibold text-white mb-2">Caricamento fl_fnm.pdf...</h2>
+                <p class="text-xs sm:text-sm text-slate-400 mb-5">
+                    Supporta automaticamente <strong>Fascicolo Linea</strong> (colonna <em>Progressive</em>) e <strong>Scheda Treno</strong> (colonna <em>Prog. km</em>), con progressive crescenti o decrescenti.
+                </p>
+                <label class="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-xl transition shadow-lg">
+                    <span>Scegli file PDF</span>
+                    <input type="file" id="pdf-input-empty" accept="application/pdf" class="hidden">
+                </label>
+            </div>
+
+            <!-- Wrapper PDF con overlay -->
+            <div id="pdf-wrapper" class="hidden relative bg-white shadow-2xl rounded-sm">
+                <canvas id="pdf-canvas" class="block"></canvas>
+                <!-- Pulsante icona schermo intero nell'angolo in alto a destra del PDF -->
+                <button id="fullscreen-btn" type="button" class="absolute top-2 right-2 z-20 w-8 h-8 flex items-center justify-center bg-slate-900/70 hover:bg-slate-900/90 active:scale-95 text-white text-sm font-semibold rounded-lg border border-slate-500/70 shadow-lg backdrop-blur-sm transition" title="Espandi PDF a schermo intero" aria-label="Espandi PDF a schermo intero">
+                    ⛶
+                </button>
+                <!-- Overlay trattini azzurri delle progressive riconosciute -->
+                <div id="markers-overlay" class="absolute inset-0 pointer-events-none"></div>
+                <!-- Linea rossa orizzontale sottile e trasparente -->
+                <div id="horizontal-cursor" class="hidden absolute left-0 right-0 h-[1px] bg-red-600/50 z-10">
+                    <span id="cursor-label" class="absolute right-2 -top-5 px-1.5 py-0.5 rounded bg-red-600/75 text-white text-[10px] font-mono font-semibold shadow-sm whitespace-nowrap">
+                        km 0.000
+                    </span>
+                </div>
+            </div>
+
+            <!-- Pulsante flottante per uscire dallo schermo intero -->
+            <button id="exit-fullscreen-btn" type="button" class="hidden fixed bottom-4 right-4 z-50 items-center gap-1.5 px-3.5 py-2 bg-slate-900/90 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold rounded-xl border border-slate-600 shadow-2xl backdrop-blur">
+                <span>✕</span>
+                <span>Esci</span>
+            </button>
+        </div>
+
+        <!-- Barra laterale destra informativa -->
+        <aside class="hidden lg:flex flex-col w-72 bg-slate-800/90 border-l border-slate-700 p-3.5 gap-3 shrink-0 overflow-y-auto">
+            <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-700/60">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-1">Progressiva Attuale</div>
+                <div id="current-km-display" class="text-2xl font-mono font-bold text-emerald-400">--.---</div>
+                <div id="direction-display" class="text-[11px] text-slate-400 mt-1">In attesa PDF</div>
+            </div>
+
+            <div class="bg-slate-900/70 rounded-xl p-3.5 border border-slate-700/60">
+                <div class="text-xs uppercase tracking-wider text-slate-300 font-semibold mb-1.5">Stato &amp; Fermate</div>
+                <div id="status-box" class="text-xs text-slate-200 leading-relaxed mb-2">
+                    Pronto. Carica un Fascicolo Linea o una Scheda Treno.
+                </div>
+                <div id="stops-list-desktop" class="max-h-40 overflow-y-auto text-[11px] font-mono space-y-1 text-slate-300 pr-1 border-t border-slate-700/60 pt-2 hidden"></div>
+            </div>
+
+            <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-700/60 flex-1 flex flex-col min-h-[140px]">
+                <div class="flex items-center justify-between mb-1.5">
+                    <span class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Punti Rilevati</span>
+                    <span id="points-count" class="text-[11px] font-mono text-sky-400">0</span>
+                </div>
+                <div id="points-list" class="flex-1 overflow-y-auto text-[11px] font-mono space-y-0.5 text-slate-300 pr-1">
+                    <div class="text-slate-500 italic">Nessun punto</div>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Barra inferiore con cursore manuale -->
+    <footer id="slider-container" class="hidden bg-slate-800 border-t border-slate-700 px-4 py-2.5 flex flex-col gap-2 shrink-0 z-20">
+        <!-- Stato e fermate visibili anche su schermi piccoli / anteprima ridotta -->
+        <div class="flex lg:hidden flex-col gap-1.5 text-xs text-slate-200 bg-slate-900/80 px-3 py-2 rounded-lg border border-slate-700/70">
+            <div class="flex items-center justify-between gap-2">
+                <span id="mobile-status-text" class="font-medium truncate">Pronto. Carica un PDF.</span>
+                <span id="mobile-km-text" class="font-mono font-bold text-emerald-400 shrink-0">--.---</span>
+            </div>
+            <div id="stops-list-mobile" class="max-h-24 overflow-y-auto text-[11px] font-mono space-y-0.5 text-slate-300 border-t border-slate-700/60 pt-1 hidden"></div>
+        </div>
+        <div class="flex items-center gap-4">
+            <span id="slider-min" class="text-xs font-mono text-slate-400 w-16 text-right">0.000</span>
+            <input type="range" id="km-slider" min="0" max="1000" value="0" class="flex-1 h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer">
+            <span id="slider-max" class="text-xs font-mono text-slate-400 w-16">0.000</span>
+        </div>
+    </footer>
+
+    <script>
+        // Configurazione worker PDF.js
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        // Riferimenti DOM
+        const loadFlBtn = document.getElementById('load-fl-btn');
+        const pdfInput = document.getElementById('pdf-input');
+        const pdfInputEmpty = document.getElementById('pdf-input-empty');
+        const emptyState = document.getElementById('empty-state');
+        const pdfWrapper = document.getElementById('pdf-wrapper');
+        const canvas = document.getElementById('pdf-canvas');
+        const ctx = canvas.getContext('2d');
+        const markersOverlay = document.getElementById('markers-overlay');
+        const horizontalCursor = document.getElementById('horizontal-cursor');
+        const cursorLabel = document.getElementById('cursor-label');
+        const controlsPanel = document.getElementById('controls-panel');
+        const gpsModeBtn = document.getElementById('gps-mode-btn');
+        const simModeBtn = document.getElementById('sim-mode-btn');
+        const prevPageBtn = document.getElementById('prev-page');
+        const nextPageBtn = document.getElementById('next-page');
+        const pageIndicator = document.getElementById('page-indicator');
+        const pageInput = document.getElementById('page-input');
+        const sectionSelect = document.getElementById('section-select');
+        const fullscreenBtn = document.getElementById('fullscreen-btn');
+        const exitFullscreenBtn = document.getElementById('exit-fullscreen-btn');
+        const playPauseBtn = document.getElementById('play-pause-btn');
+        const playIcon = document.getElementById('play-icon');
+        const playLabel = document.getElementById('play-label');
+        const resetBtn = document.getElementById('reset-btn');
+        const speedControlBox = document.getElementById('speed-control-box');
+        const speedInput = document.getElementById('speed-input');
+        const sliderContainer = document.getElementById('slider-container');
+        const kmSlider = document.getElementById('km-slider');
+        const sliderMin = document.getElementById('slider-min');
+        const sliderMax = document.getElementById('slider-max');
+        const currentKmDisplay = document.getElementById('current-km-display');
+        const directionDisplay = document.getElementById('direction-display');
+        const statusBox = document.getElementById('status-box');
+        const mobileStatusText = document.getElementById('mobile-status-text');
+        const mobileKmText = document.getElementById('mobile-km-text');
+        const stopsListDesktop = document.getElementById('stops-list-desktop');
+        const stopsListMobile = document.getElementById('stops-list-mobile');
+        const pointsCount = document.getElementById('points-count');
+        const pointsList = document.getElementById('points-list');
+        const viewerContainer = document.getElementById('viewer-container');
+        const liveDot = document.getElementById('live-dot');
+        const liveText = document.getElementById('live-text');
+
+        // Stato applicazione
+        const state = {
+            pdfDoc: null,
+            currentPage: 1,
+            totalPages: 0,
+            sections: [],
+            indexedSections: [], // Indice di tutte le sezioni del PDF: { page, sectionIndex, minKm, maxKm, isDescending }
+            activeSectionIndex: 0,
+            points: [],
+            isDescending: false,
+            currentKm: 0,
+            isPlaying: false,
+            useRealGps: true,
+            lastRealKm: null,
+            lastRealSource: 'GPS',
+            isNavigatingGps: false,
+            lastTimestamp: null,
+            animationFrameId: null,
+            isTrainSheet: false,
+            stops: [],
+            announcedStopKeys: new Set(),
+            lastStopNamePrevPage: null,
+            absoluteLastStop: null
+        };
+
+        // Impostazioni sincronizzate con index.html
+        const appSettings = {
+            volume: 8,               // 0 - 10
+            announceDistanceM: 500,  // metri
+            announceStop: true,
+            announceArrival: true,
+            announceDeparture: true
+        };
+
+        function loadSavedSettings() {
+            try {
+                const raw = localStorage.getItem('fl_app_settings');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (typeof parsed.volume === 'number' && !isNaN(parsed.volume)) {
+                        appSettings.volume = Math.max(0, Math.min(10, parsed.volume));
+                    }
+                    if (typeof parsed.announceDistanceM === 'number' && !isNaN(parsed.announceDistanceM)) {
+                        appSettings.announceDistanceM = Math.max(0, parsed.announceDistanceM);
+                    }
+                    if (typeof parsed.announceStop === 'boolean') appSettings.announceStop = parsed.announceStop;
+                    if (typeof parsed.announceArrival === 'boolean') appSettings.announceArrival = parsed.announceArrival;
+                    if (typeof parsed.announceDeparture === 'boolean') appSettings.announceDeparture = parsed.announceDeparture;
+                }
+            } catch (err) {}
+        }
+        loadSavedSettings();
+
+        function setStatus(msg) {
+            if (statusBox) statusBox.textContent = msg;
+            if (mobileStatusText) mobileStatusText.textContent = msg;
+        }
+
+        function setTrackingMode(useReal) {
+            state.useRealGps = !!useReal;
+            const activeCls = 'px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap';
+            const inactiveCls = 'px-2.5 sm:px-3 py-1.5 bg-slate-600 hover:bg-slate-500 active:scale-95 text-white text-xs sm:text-sm font-medium rounded-lg transition shadow flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap';
+
+            if (state.useRealGps) {
+                stopAnimation();
+                gpsModeBtn.className = activeCls;
+                simModeBtn.className = inactiveCls;
+                playPauseBtn.disabled = true;
+                speedInput.disabled = true;
+                if (speedControlBox) speedControlBox.classList.add('opacity-40', 'pointer-events-none');
+                if (typeof state.lastRealKm === 'number' && !isNaN(state.lastRealKm)) {
+                    applyRealKmToCursor(state.lastRealKm, state.lastRealSource);
+                }
+            } else {
+                gpsModeBtn.className = inactiveCls;
+                simModeBtn.className = activeCls;
+                playPauseBtn.disabled = false;
+                speedInput.disabled = false;
+                if (speedControlBox) speedControlBox.classList.remove('opacity-40', 'pointer-events-none');
+            }
+        }
+
+        function applyRealKmToCursor(km, source = 'GPS') {
+            if (typeof km !== 'number' || isNaN(km)) return;
+            state.lastRealKm = km;
+            state.lastRealSource = source || 'GPS';
+
+            if (liveDot && liveText) {
+                liveDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+                liveText.textContent = `Live (${state.lastRealSource}): ${km.toFixed(3)}`;
+            }
+
+            if (!state.useRealGps) return;
+            stopAnimation();
+
+            // Controlla se la chilometrica appartiene alla sezione corrente
+            const isInRange = (pts, isDesc, value) => {
+                if (!pts || pts.length < 2) return false;
+                const startKm = pts[0].km;
+                const endKm = pts[pts.length - 1].km;
+                const minKm = Math.min(startKm, endKm);
+                const maxKm = Math.max(startKm, endKm);
+                return value >= minKm - 0.05 && value <= maxKm + 0.05;
+            };
+
+            if (state.points.length >= 2 && isInRange(state.points, state.isDescending, km)) {
+                state.currentKm = km;
+                updateCursorPosition(km);
+                return;
+            }
+
+            // Cerca la pagina e la sezione/blocco corrispondente nell'indice globale del PDF
+            if (state.pdfDoc && state.indexedSections && state.indexedSections.length > 0 && !state.isNavigatingGps) {
+                const match = state.indexedSections.find(s => km >= s.minKm - 0.05 && km <= s.maxKm + 0.05);
+                if (match && (match.page !== state.currentPage || match.sectionIndex !== state.activeSectionIndex)) {
+                    state.isNavigatingGps = true;
+                    (async () => {
+                        try {
+                            if (match.page !== state.currentPage) {
+                                await goToPage(match.page, false);
+                            }
+                            if (match.sectionIndex !== state.activeSectionIndex && state.sections[match.sectionIndex]) {
+                                selectSection(match.sectionIndex, false);
+                            }
+                            state.currentKm = km;
+                            updateCursorPosition(km);
+                        } finally {
+                            state.isNavigatingGps = false;
+                        }
+                    })();
+                    return;
+                }
+            }
+
+            if (state.points.length >= 2) {
+                state.currentKm = km;
+                updateCursorPosition(km);
+            }
+        }
+
+        function renderStopsList() {
+            const containers = [stopsListDesktop, stopsListMobile].filter(Boolean);
+            containers.forEach(el => {
+                el.innerHTML = '';
+                if (!state.isTrainSheet || !state.stops || state.stops.length === 0) {
+                    el.classList.add('hidden');
+                    return;
+                }
+        function formatTimeForSpeech(timeStr) {
+            if (!timeStr) return '';
+            return String(timeStr).replace('½', ' e mezzo');
+        }
+
+        function announceStop(stop) {
+            const isAbsoluteLast = !!(state.absoluteLastStop &&
+                state.currentPage === state.absoluteLastStop.page &&
+                state.activeSectionIndex === state.absoluteLastStop.sectionIndex &&
+                Math.abs(stop.km - state.absoluteLastStop.km) < 0.002 &&
+                stop.name.trim().toLowerCase() === state.absoluteLastStop.name.trim().toLowerCase());
+
+            const parts = [];
+            if (appSettings.announceStop !== false) {
+                parts.push(`Prossima fermata ${stop.name}`);
+            }
+            if (appSettings.announceArrival !== false && stop.depTime) {
+                parts.push(`arrivo alle ore ${formatTimeForSpeech(stop.depTime)}`);
+            }
+            if (appSettings.announceDeparture !== false && stop.partTime) {
+                parts.push(`partenza alle ore ${formatTimeForSpeech(stop.partTime)}`);
+            }
+
+            if (parts.length === 0) return;
+
+            let msg = parts.join(', ');
+
+            if (isAbsoluteLast && appSettings.announceStop !== false) {
+                msg += ', termine corsa del treno';
+            }
+
+            const vol = Math.max(0, Math.min(1, (appSettings.volume ?? 8) / 10));
+            if (vol <= 0) {
+                setStatus(`Annuncio (muto): ${msg}`);
+                return;
+            }
+
+            setStatus(`Annuncio (vol ${Math.round(vol * 10)}/10): ${msg}`);
+
+            if ('speechSynthesis' in window) {
+                try {
+                    window.speechSynthesis.cancel();
+                    const utterance = new SpeechSynthesisUtterance(msg);
+                    utterance.lang = 'it-IT';
+                    utterance.rate = 1.0;
+                    utterance.volume = vol;
+                    window.speechSynthesis.speak(utterance);
+                } catch (e) {
+                    console.warn('Errore sintesi vocale:', e);
+                }
+            }
+        }
+
+        function checkStopAnnouncements(km) {
+            if (!state.isTrainSheet || !state.stops || state.stops.length === 0) return;
+            const thresholdKm = Math.max(0, (appSettings.announceDistanceM ?? 500) / 1000);
+            for (let i = 0; i < state.stops.length; i++) {
+                const stop = state.stops[i];
+                const key = `${i}_${stop.km.toFixed(3)}_${stop.name}`;
+                if (state.announcedStopKeys.has(key)) continue;
+
+                const distToStop = state.isDescending ? (km - stop.km) : (stop.km - km);
+                if (distToStop <= thresholdKm && distToStop >= -0.05) {
+                    state.announcedStopKeys.add(key);
+                    announceStop(stop);
+                }
+            }
+        }
+
+        function extractStopsForSection(items, blockPoints, styles = {}) {
+            const localitaHeader = items.find(it => /localit[aà]|stazione/i.test(it.str));
+            const orarioHeader = items.find(it => /orario|ora/i.test(it.str));
+            const isTrainSheet = !!(localitaHeader || orarioHeader);
+            if (!isTrainSheet) return { isTrainSheet: false, stops: [] };
+
+            const timeRegex = /\b\d{1,2}[:.]\d{2}(?:\s*½)?/g;
+            const locMinX = localitaHeader ? localitaHeader.x - 100 : 0;
+            const locMaxX = orarioHeader ? orarioHeader.x - 5 : Infinity;
+            const orMinX = orarioHeader ? orarioHeader.x - 70 : 0;
+            const orMaxX = orarioHeader ? orarioHeader.x + 420 : Infinity;
+
+            const isBoldItem = (it) => {
+                const fontName = (it.fontName || '').toLowerCase();
+                if (/bold|black|heavy|semibold|demi|med/.test(fontName)) return true;
+                const st = styles[it.fontName];
+                if (st && typeof st.fontFamily === 'string' && /bold|black/i.test(st.fontFamily)) return true;
+                return false;
+            };
+
+            const cleanStationName = (raw) => {
+                return raw
+                    .replace(/\b[A-Za-zÀ-ÿ]\./g, ' ')
+                    .replace(/[^A-Za-zÀ-ÿ0-9\s]/g, ' ')
+                    .replace(/\b\d+\b/g, ' ')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+            };
+
+            const stops = [];
+
+            for (let i = 0; i < blockPoints.length; i++) {
+                const pt = blockPoints[i];
+                const isLast = (i === blockPoints.length - 1);
+                const rowItems = items.filter(it => Math.abs(it.y - pt.y) < 30);
+
+                const timeItems = rowItems
+                    .filter(it => it.x >= orMinX && it.x <= orMaxX)
+                    .sort((a, b) => a.y - b.y || a.x - b.x);
+
+                const boldTimeTokens = [];
+                const allTimeTokens = [];
+
+                for (const tItem of timeItems) {
+                    const normalizedStr = tItem.str.replace(/1\s*\/\s*2/g, '½');
+                    const matches = normalizedStr.match(timeRegex) || [];
+                    const isBold = isBoldItem(tItem);
+                    for (let mIdx = 0; mIdx < matches.length; mIdx++) {
+                        const rawMatch = matches[mIdx].replace(/\s+/g, '');
+                        const hasHalf = rawMatch.includes('½');
+                        const cleanTime = rawMatch.replace('½', '').replace('.', ':');
+                        const token = {
+                            time: cleanTime,
+                            displayTime: hasHalf ? `${cleanTime}½` : cleanTime,
+                            x: tItem.x,
+                            y: tItem.y,
+                            order: allTimeTokens.length,
+                            isBold
+                        };
+                        allTimeTokens.push(token);
+                        if (isBold) boldTimeTokens.push(token);
+                    }
+                }
+
+                const hasBoldTimes = boldTimeTokens.length > 0;
+                const hasTwoTimes = allTimeTokens.length >= 2;
+
+                if (hasBoldTimes || hasTwoTimes || (isLast && allTimeTokens.length >= 1)) {
+                    const nameItems = rowItems
+                        .filter(it => it.x >= locMinX && it.x <= locMaxX && !/^\d+[.,]\d+$/.test(it.str))
+                        .sort((a, b) => a.x - b.x);
+                    const name = cleanStationName(nameItems.map(it => it.str).join(' '));
+
+                    if (name.length > 0) {
+                        let depTime = null;   // Orario di arrivo (1° orario a sinistra, annunciato)
+                        let partTime = null;  // Orario di partenza (2° orario subito dopo sulla stessa riga, con eventuale ½)
+
+                        // Ordina tutti gli orari della riga da sinistra verso destra
+                        const sortedByX = [...allTimeTokens].sort((a, b) => a.x - b.x || a.order - b.order);
+
+                        if (sortedByX.length >= 2) {
+                            depTime = sortedByX[0].time;
+                            partTime = sortedByX[1].displayTime;
+                        } else if (sortedByX.length === 1) {
+                            depTime = sortedByX[0].time;
+                        }
+
+                        stops.push({ km: pt.km, name, depTime, partTime, isLast });
+                    }
+                }
+            }
+
+            return { isTrainSheet: true, stops };
+        }
+
+        async function loadPdfBuffer(arrayBuffer, label = 'fl_fnm.pdf') {
+            stopAnimation();
+            state.announcedStopKeys.clear();
+            state.lastStopNamePrevPage = null;
+            state.absoluteLastStop = null;
+            state.indexedSections = [];
+            setStatus(`Caricamento di "${label}" in corso...`);
+            const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+            state.pdfDoc = await loadingTask.promise;
+            state.totalPages = state.pdfDoc.numPages;
+            await scanForAbsoluteLastStop();
+            await goToPage(1, false);
+            if (state.useRealGps && typeof state.lastRealKm === 'number' && !isNaN(state.lastRealKm)) {
+                applyRealKmToCursor(state.lastRealKm, state.lastRealSource);
+            }
+        }
+
+        // Scansiona tutte le pagine del PDF per indicizzare le progressive e trovare l'ultima fermata effettivamente rilevata
+        async function scanForAbsoluteLastStop() {
+            if (!state.pdfDoc) return;
+            let lastFound = null;
+            const indexed = [];
+
+            for (let p = 1; p <= state.totalPages; p++) {
+                try {
+                    const page = await state.pdfDoc.getPage(p);
+                    const scale = 2.0;
+                    const viewport = page.getViewport({ scale });
+                    const textContent = await page.getTextContent();
+                    const sections = parseSectionsFromText(textContent, viewport);
+
+                    sections.forEach((sec, sIdx) => {
+                        if (sec.points && sec.points.length >= 2) {
+                            const startKm = sec.points[0].km;
+                            const endKm = sec.points[sec.points.length - 1].km;
+                            indexed.push({
+                                page: p,
+                                sectionIndex: sIdx,
+                                minKm: Math.min(startKm, endKm),
+                                maxKm: Math.max(startKm, endKm),
+                                isDescending: sec.isDescending
+                            });
+                        }
+                        if (sec.isTrainSheet && sec.stops && sec.stops.length > 0) {
+                            const lastSecStop = sec.stops[sec.stops.length - 1];
+                            lastFound = {
+                                page: p,
+                                sectionIndex: sIdx,
+                                name: lastSecStop.name,
+                                km: lastSecStop.km
+                            };
+                        }
+                    });
+                } catch (err) {
+                    console.warn(`Errore scansione pagina ${p}:`, err);
+                }
+            }
+
+            state.indexedSections = indexed;
+            state.absoluteLastStop = lastFound;
+        }
+
+        async function handleFileSelect(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                await loadPdfBuffer(arrayBuffer, file.name);
+            } catch (err) {
+                console.error(err);
+                setStatus(`Errore nel caricamento del PDF: ${err.message}`);
+            }
+        }
+
+        pdfInput.addEventListener('change', handleFileSelect);
+        pdfInputEmpty.addEventListener('change', handleFileSelect);
+
+        loadFlBtn.addEventListener('click', async () => {
+            try {
+                const res = await fetch('fl_fnm.pdf');
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const buffer = await res.arrayBuffer();
+                await loadPdfBuffer(buffer, 'fl_fnm.pdf');
+            } catch (err) {
+                console.warn('Caricamento fl_fnm.pdf non riuscito:', err);
+                setStatus('Impossibile caricare fl_fnm.pdf in questo ambiente: usa "Apri PDF".');
+            }
+        });
+
+        function parseKmFromText(str) {
+            if (!str) return null;
+            const cleaned = str.replace(/\s+/g, ' ').trim();
+            const match = cleaned.match(/^(?:km\s*)?(\d{1,3})[.,](\d{2,3})$/i);
+            if (!match) return null;
+            const intPart = parseInt(match[1], 10);
+            const decStr = match[2].padEnd(3, '0').slice(0, 3);
+            const value = intPart + parseInt(decStr, 10) / 1000;
+            return isNaN(value) ? null : value;
+        }
+
+        async function goToPage(pageNum, keepPlaying = false) {
+            if (!state.pdfDoc || pageNum < 1 || pageNum > state.totalPages) return;
+
+            if (!keepPlaying) stopAnimation();
+
+            if (pageNum === state.currentPage + 1 && state.stops && state.stops.length > 0) {
+                state.lastStopNamePrevPage = state.stops[state.stops.length - 1].name.trim().toLowerCase();
+            } else if (pageNum !== state.currentPage) {
+                state.lastStopNamePrevPage = null;
+            }
+
+            state.currentPage = pageNum;
+            pageIndicator.textContent = `${pageNum} / ${state.totalPages}`;
+            setStatus(`Caricamento pagina ${pageNum} di ${state.totalPages}...`);
+            await renderAndAnalyzePage(pageNum, keepPlaying);
+
+            if (keepPlaying && state.points.length >= 2) {
+                state.isPlaying = true;
+                playIcon.textContent = '⏸';
+                playLabel.textContent = 'Pausa';
+                state.lastTimestamp = null;
+                state.animationFrameId = requestAnimationFrame(animationLoop);
+            } else if (keepPlaying) {
+                if (state.currentPage < state.totalPages) {
+                    goToPage(state.currentPage + 1, true);
+                } else {
+                    stopAnimation();
+                }
+            }
+        }
+
+        async function renderAndAnalyzePage(pageNum, keepPlaying = false) {
+            const page = await state.pdfDoc.getPage(pageNum);
+            const scale = 2.0;
+            const viewport = page.getViewport({ scale });
+
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+
+            await page.render({ canvasContext: ctx, viewport }).promise;
+
+            const textContent = await page.getTextContent();
+            extractProgressives(textContent, viewport, keepPlaying);
+
+            emptyState.classList.add('hidden');
+            pdfWrapper.classList.remove('hidden');
+            controlsPanel.classList.remove('opacity-50', 'pointer-events-none');
+            sliderContainer.classList.remove('hidden');
+        }
+
+        function parseSectionsFromText(textContent, viewport) {
+            const styles = textContent.styles || {};
+            const items = textContent.items.map(it => {
+                const tx = pdfjsLib.Util.transform(viewport.transform, it.transform);
+                return {
+                    str: (it.str || '').trim(),
+                    x: tx[4],
+                    y: tx[5],
+                    width: it.width * viewport.scale,
+                    fontName: it.fontName || ''
+                };
+            }).filter(it => it.str.length > 0);
+
+            const headers = items.filter(it => {
+                const s = it.str.toLowerCase();
+                return s.includes('progressive') || s.includes('prog.') || s === 'prog' || s.includes('prog.km');
+            }).sort((a, b) => a.x - b.x || a.y - b.y);
+
+            const hasSeregnoInHeader = items.some(it => it.str.toLowerCase().includes('seregno'));
+
+            function filterIsolatedOutliers(points) {
+                if (points.length < 3) return points;
+                const result = [];
+                for (let i = 0; i < points.length; i++) {
+                    if (i === 0 || i === points.length - 1) {
+                        result.push(points[i]);
+                        continue;
+                    }
+                    const prev = result.length > 0 ? result[result.length - 1] : points[i - 1];
+                    const curr = points[i];
+                    const next = points[i + 1];
+                    const isSpike = Math.abs(curr.km - prev.km) > 15 && Math.abs(next.km - curr.km) > 15 && Math.abs(next.km - prev.km) < 25;
+                    if (!isSpike) result.push(curr);
+                }
+                return result;
+            }
+
+            function splitIntoContinuousBlocks(points) {
+                if (points.length < 2) return [];
+                const blocks = [];
+                let current = [points[0]];
+
+                for (let i = 1; i < points.length; i++) {
+                    const prev = current[current.length - 1];
+                    const curr = points[i];
+                    const dy = curr.y - prev.y;
+                    const dKm = curr.km - prev.km;
+
+                    let shouldSplit = false;
+                    if (dy < 28 && Math.abs(dKm) > 5) {
+                        shouldSplit = true;
+                    } else if (current.length >= 2) {
+                        const prevStep = current[current.length - 1].km - current[current.length - 2].km;
+                        const directionChanged = (prevStep > 0.1 && dKm < -2.0) || (prevStep < -0.1 && dKm > 2.0);
+                        if (directionChanged) shouldSplit = true;
+                    }
+
+                    if (shouldSplit) {
+                        if (current.length >= 2) blocks.push(current);
+                        current = [curr];
+                    } else {
+                        current.push(curr);
+                    }
+                }
+                if (current.length >= 2) blocks.push(current);
+                return blocks;
+            }
+
+            const detectedSections = [];
+
+            if (headers.length > 0) {
+                headers.forEach((h, idx) => {
+                    const prevHeader = headers.slice(0, idx).reverse().find(ph => Math.abs(ph.y - h.y) < 150);
+                    const nextHeader = headers.slice(idx + 1).find(nh => Math.abs(nh.y - h.y) < 150);
+                    const minX = prevHeader ? (prevHeader.x + h.x) / 2 : h.x - 65;
+                    const maxX = nextHeader ? (h.x + nextHeader.x) / 2 : h.x + 120;
+
+                    const nextVerticalHeader = headers.find(nh => nh !== h && nh.y > h.y + 40 && Math.abs(nh.x - h.x) < 60);
+                    const maxY = nextVerticalHeader ? nextVerticalHeader.y - 5 : Infinity;
+
+                    const candidates = [];
+                    for (const it of items) {
+                        if (it.y <= h.y + 5 || it.y >= maxY) continue;
+                        if (it.x < minX || it.x > maxX) continue;
+                        const km = parseKmFromText(it.str);
+                        if (km !== null) {
+                            if (hasSeregnoInHeader && Math.abs(km - 22.118) < 0.0005) continue;
+                            candidates.push({ km, y: it.y, raw: it.str });
+                        }
+                    }
+
+                    candidates.sort((a, b) => a.y - b.y);
+                    const deduped = [];
+                    for (const c of candidates) {
+                        if (deduped.length === 0 || Math.abs(c.y - deduped[deduped.length - 1].y) > 4 || Math.abs(c.km - deduped[deduped.length - 1].km) > 0.001) {
+                            deduped.push(c);
+                        }
+                    }
+
+                    const cleaned = filterIsolatedOutliers(deduped);
+                    const blocks = splitIntoContinuousBlocks(cleaned);
+
+                    blocks.forEach((block, bIdx) => {
+                        const isDesc = block[block.length - 1].km < block[0].km;
+                        const baseName = headers.length > 1 ? `Fiancata ${idx + 1}` : '';
+                        const blockLabel = blocks.length > 1 ? `Blocco ${bIdx + 1}` : '';
+                        const sectionPrefix = [baseName, blockLabel].filter(Boolean).join(' - ');
+                        const labelSuffix = sectionPrefix ? `${sectionPrefix} ` : '';
+                        const { isTrainSheet, stops } = extractStopsForSection(items, block, styles);
+                        detectedSections.push({
+                            name: `${labelSuffix}(${block[0].km.toFixed(3)} → ${block[block.length - 1].km.toFixed(3)})`,
+                            points: block,
+                            isDescending: isDesc,
+                            isTrainSheet,
+                            stops
+                        });
+                    });
+                });
+            }
+
+            return detectedSections;
+        }
+
+        function extractProgressives(textContent, viewport, keepPlaying = false) {
+            state.sections = parseSectionsFromText(textContent, viewport);
+            updateSectionDropdown();
+            selectSection(0, keepPlaying);
+        }
+
+        function updateSectionDropdown() {
+            sectionSelect.innerHTML = '';
+            if (state.sections.length > 1) {
+                state.sections.forEach((sec, idx) => {
+                    const opt = document.createElement('option');
+                    opt.value = idx;
+                    opt.textContent = sec.name;
+                    sectionSelect.appendChild(opt);
+                });
+                sectionSelect.classList.remove('hidden');
+            } else {
+                sectionSelect.classList.add('hidden');
+            }
+        }
+
+        function selectSection(index, keepPlaying = false) {
+            if (!keepPlaying) stopAnimation();
+
+            state.activeSectionIndex = index;
+            const sec = state.sections[index];
+
+            markersOverlay.innerHTML = '';
+            pointsList.innerHTML = '';
+
+            if (!sec || sec.points.length < 2) {
+                state.points = [];
+                horizontalCursor.classList.add('hidden');
+                pointsCount.textContent = '0';
+                pointsList.innerHTML = '<div class="text-slate-500 italic">Nessuna colonna progressive</div>';
+                currentKmDisplay.textContent = '--.---';
+                directionDisplay.textContent = 'Nessuna tabella valida';
+                setStatus(`Pagina ${state.currentPage}: nessuna progressiva trovata.`);
+                return;
+            }
+
+            state.points = sec.points;
+            state.isDescending = sec.isDescending;
+            state.currentKm = state.points[0].km;
+            state.isTrainSheet = !!sec.isTrainSheet;
+            state.stops = (sec.stops || []).slice();
+            if (state.lastStopNamePrevPage && state.stops.length > 0) {
+                if (state.stops[0].name.trim().toLowerCase() === state.lastStopNamePrevPage) {
+                    state.stops.shift();
+                }
+                state.lastStopNamePrevPage = null;
+            }
+            state.announcedStopKeys.clear();
+
+            const canvasHeight = canvas.height || 1;
+            state.points.forEach(p => {
+                const tick = document.createElement('div');
+                const pct = (p.y / canvasHeight) * 100;
+                tick.style.top = `${pct}%`;
+                tick.className = 'absolute left-0 w-3 h-[2px] bg-sky-400/90';
+                markersOverlay.appendChild(tick);
+
+                const row = document.createElement('div');
+                row.className = 'flex justify-between px-1.5 py-0.5 rounded hover:bg-slate-800';
+                row.innerHTML = `<span class="text-sky-300">${p.km.toFixed(3)}</span><span class="text-slate-500">${Math.round(p.y)}px</span>`;
+                pointsList.appendChild(row);
+            });
+
+            pointsCount.textContent = String(state.points.length);
+            sliderMin.textContent = state.points[0].km.toFixed(3);
+            sliderMax.textContent = state.points[state.points.length - 1].km.toFixed(3);
+            kmSlider.min = 0;
+            kmSlider.max = 1000;
+            kmSlider.value = 0;
+
+            directionDisplay.textContent = state.isDescending ? 'Andamento: Decrescente ↓' : 'Andamento: Crescente ↑';
+            if (state.isTrainSheet) {
+                setStatus(`Pagina ${state.currentPage}: ${state.points.length} progressive, ${state.stops.length} fermate rilevate.`);
+            } else {
+                setStatus(`Pagina ${state.currentPage}: ${state.points.length} progressive (nessuna colonna Località/Orario).`);
+            }
+            renderStopsList();
+
+            horizontalCursor.classList.remove('hidden');
+            const initialKm = (state.useRealGps && typeof state.lastRealKm === 'number' && !isNaN(state.lastRealKm))
+                ? state.lastRealKm
+                : state.currentKm;
+            updateCursorPosition(initialKm);
+        }
+
+        function getYForKm(km) {
+            const pts = state.points;
+            if (pts.length === 0) return 0;
+            if (pts.length === 1) return pts[0].y;
+
+            for (let i = 0; i < pts.length - 1; i++) {
+                const a = pts[i];
+                const b = pts[i + 1];
+                const inRange = state.isDescending ? (km <= a.km && km >= b.km) : (km >= a.km && km <= b.km);
+                if (inRange) {
+                    const span = b.km - a.km;
+                    const t = span === 0 ? 0 : (km - a.km) / span;
+                    return a.y + t * (b.y - a.y);
+                }
+            }
+            return km === pts[0].km ? pts[0].y : pts[pts.length - 1].y;
+        }
+
+        function updateCursorPosition(km) {
+            if (state.points.length < 2) return;
+            const y = getYForKm(km);
+            const pct = (y / canvas.height) * 100;
+            horizontalCursor.style.top = `${pct}%`;
+            cursorLabel.textContent = `km ${km.toFixed(3)}`;
+            currentKmDisplay.textContent = km.toFixed(3);
+            if (mobileKmText) mobileKmText.textContent = km.toFixed(3);
+
+            const startKm = state.points[0].km;
+            const endKm = state.points[state.points.length - 1].km;
+            const ratio = (km - startKm) / (endKm - startKm);
+            kmSlider.value = Math.max(0, Math.min(1000, Math.round(ratio * 1000)));
+
+            checkStopAnnouncements(km);
+        }
+
+        function animationLoop(timestamp) {
+            if (!state.isPlaying || state.points.length < 2) return;
+            if (state.lastTimestamp === null) state.lastTimestamp = timestamp;
+            const dt = (timestamp - state.lastTimestamp) / 1000;
+            state.lastTimestamp = timestamp;
+
+            const speedKmh = parseFloat(speedInput.value) || 60;
+            const dKm = (speedKmh / 3600) * dt;
+            const endKm = state.points[state.points.length - 1].km;
+
+            if (state.isDescending) {
+                state.currentKm -= dKm;
+                if (state.currentKm <= endKm) {
+                    state.currentKm = endKm;
+                    updateCursorPosition(state.currentKm);
+                    if (state.activeSectionIndex + 1 < state.sections.length) {
+                        selectSection(state.activeSectionIndex + 1, true);
+                        state.isPlaying = true;
+                        state.lastTimestamp = null;
+                        state.animationFrameId = requestAnimationFrame(animationLoop);
+                    } else if (state.currentPage < state.totalPages) {
+                        goToPage(state.currentPage + 1, true);
+                    } else {
+                        stopAnimation();
+                    }
+                    return;
+                }
+            } else {
+                state.currentKm += dKm;
+                if (state.currentKm >= endKm) {
+                    state.currentKm = endKm;
+                    updateCursorPosition(state.currentKm);
+                    if (state.activeSectionIndex + 1 < state.sections.length) {
+                        selectSection(state.activeSectionIndex + 1, true);
+                        state.isPlaying = true;
+                        state.lastTimestamp = null;
+                        state.animationFrameId = requestAnimationFrame(animationLoop);
+                    } else if (state.currentPage < state.totalPages) {
+                        goToPage(state.currentPage + 1, true);
+                    } else {
+                        stopAnimation();
+                    }
+                    return;
+                }
+            }
+
+            updateCursorPosition(state.currentKm);
+            state.animationFrameId = requestAnimationFrame(animationLoop);
+        }
+
+        function startAnimation() {
+            if (state.points.length < 2) return;
+            setTrackingMode(false);
+            state.isPlaying = true;
+            state.lastTimestamp = null;
+            playIcon.textContent = '⏸';
+            playLabel.textContent = 'Pausa';
+            state.animationFrameId = requestAnimationFrame(animationLoop);
+        }
+
+        function stopAnimation() {
+            state.isPlaying = false;
+            if (state.animationFrameId) {
+                cancelAnimationFrame(state.animationFrameId);
+                state.animationFrameId = null;
+            }
+            playIcon.textContent = '▶';
+            playLabel.textContent = 'Avvia';
+        }
+
+        // Eventi controlli
+        gpsModeBtn.addEventListener('click', () => {
+            setTrackingMode(true);
+        });
+
+        simModeBtn.addEventListener('click', () => {
+            setTrackingMode(false);
+            if (!state.isPlaying && state.points.length >= 2) {
+                if ('speechSynthesis' in window) {
+                    try { window.speechSynthesis.resume(); } catch (e) {}
+                }
+                startAnimation();
+            }
+        });
+
+        playPauseBtn.addEventListener('click', () => {
+            if (state.isPlaying) {
+                stopAnimation();
+            } else {
+                if ('speechSynthesis' in window) {
+                    try { window.speechSynthesis.resume(); } catch (e) {}
+                }
+                startAnimation();
+            }
+        });
+
+        resetBtn.addEventListener('click', () => {
+            if (!state.useRealGps) {
+                setTrackingMode(false);
+            }
+            stopAnimation();
+            if (state.points.length >= 2) {
+                state.announcedStopKeys.clear();
+                if (state.useRealGps && typeof state.lastRealKm === 'number' && !isNaN(state.lastRealKm)) {
+                    applyRealKmToCursor(state.lastRealKm, state.lastRealSource);
+                } else {
+                    state.currentKm = state.points[0].km;
+                    updateCursorPosition(state.currentKm);
+                }
+            }
+        });
+
+        prevPageBtn.addEventListener('click', () => {
+            if (!state.useRealGps) {
+                setTrackingMode(false);
+            }
+            goToPage(state.currentPage - 1, false);
+        });
+        nextPageBtn.addEventListener('click', () => {
+            if (!state.useRealGps) {
+                setTrackingMode(false);
+            }
+            goToPage(state.currentPage + 1, false);
+        });
+
+        // Inserimento manuale del numero di pagina cliccando sull'indicatore
+        function closePageInput() {
+            pageInput.classList.add('hidden');
+            pageIndicator.classList.remove('hidden');
+        }
+
+        function commitPageInput() {
+            if (!state.pdfDoc) {
+                closePageInput();
+                return;
+            }
+            const raw = parseInt(pageInput.value, 10);
+            closePageInput();
+            if (isNaN(raw)) return;
+            const target = Math.max(1, Math.min(state.totalPages, raw));
+            if (target !== state.currentPage) {
+                if (!state.useRealGps) {
+                    setTrackingMode(false);
+                }
+                goToPage(target, false);
+            }
+        }
+
+        pageIndicator.addEventListener('click', () => {
+            if (!state.pdfDoc || state.totalPages < 1) return;
+            pageInput.max = String(state.totalPages);
+            pageInput.value = String(state.currentPage);
+            pageIndicator.classList.add('hidden');
+            pageInput.classList.remove('hidden');
+            pageInput.focus();
+            pageInput.select();
+        });
+
+        pageInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                commitPageInput();
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closePageInput();
+            }
+        });
+
+        pageInput.addEventListener('blur', () => {
+            commitPageInput();
+        });
+
+        // Swipe orizzontale (sinistra/destra) sull'area del PDF per cambiare pagina
+        let swipeStartX = 0;
+        let swipeStartY = 0;
+        let swipeTracking = false;
+
+        viewerContainer.addEventListener('touchstart', (e) => {
+            if (!state.pdfDoc || e.touches.length !== 1) return;
+            swipeStartX = e.touches[0].clientX;
+            swipeStartY = e.touches[0].clientY;
+            swipeTracking = true;
+        }, { passive: true });
+
+        viewerContainer.addEventListener('touchend', (e) => {
+            if (!swipeTracking || !state.pdfDoc || e.changedTouches.length !== 1) {
+                swipeTracking = false;
+                return;
+            }
+            swipeTracking = false;
+            const endX = e.changedTouches[0].clientX;
+            const endY = e.changedTouches[0].clientY;
+            const dx = endX - swipeStartX;
+            const dy = endY - swipeStartY;
+
+            const swipeThreshold = 60;
+            if (Math.abs(dx) >= swipeThreshold && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                if (!state.useRealGps) {
+                    setTrackingMode(false);
+                }
+                if (dx < 0 && state.currentPage < state.totalPages) {
+                    goToPage(state.currentPage + 1, false);
+                } else if (dx > 0 && state.currentPage > 1) {
+                    goToPage(state.currentPage - 1, false);
+                }
+            }
+        }, { passive: true });
+
+        sectionSelect.addEventListener('change', (e) => {
+            if (!state.useRealGps) {
+                setTrackingMode(false);
+            }
+            selectSection(parseInt(e.target.value, 10), false);
+        });
+
+        // Gestione modalità schermo intero del PDF (mantiene linea rossa e annunci attivi)
+        function setPdfFullscreen(enabled) {
+            document.body.classList.toggle('pdf-fullscreen', !!enabled);
+        }
+
+        fullscreenBtn.addEventListener('click', () => {
+            if (!state.pdfDoc) return;
+            setPdfFullscreen(true);
+        });
+
+        exitFullscreenBtn.addEventListener('click', () => {
+            setPdfFullscreen(false);
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && document.body.classList.contains('pdf-fullscreen')) {
+                setPdfFullscreen(false);
+            }
+        });
+
+        kmSlider.addEventListener('input', (e) => {
+            if (state.points.length < 2) return;
+            setTrackingMode(false);
+            stopAnimation();
+            const ratio = parseFloat(e.target.value) / 1000;
+            const startKm = state.points[0].km;
+            const endKm = state.points[state.points.length - 1].km;
+            state.currentKm = startKm + ratio * (endKm - startKm);
+            updateCursorPosition(state.currentKm);
+        });
+
+        window.setRealKm = function (km, source = 'LIVE') {
+            if (typeof km !== 'number' || isNaN(km)) return;
+            applyRealKmToCursor(km, source);
+        };
+
+        try {
+            const syncChannel = new BroadcastChannel('fascicolo_linea_sync');
+            syncChannel.onmessage = (event) => {
+                if (event.data && typeof event.data.km === 'number') {
+                    window.setRealKm(event.data.km, event.data.source || 'GPS');
+                }
+            };
+        } catch (e) {}
+
+        window.addEventListener('message', (event) => {
+            const d = event.data;
+            if (!d) return;
+            if (d.type === 'SETTINGS_UPDATE' && d.settings) {
+                if (typeof d.settings.volume === 'number' && !isNaN(d.settings.volume)) {
+                    appSettings.volume = Math.max(0, Math.min(10, d.settings.volume));
+                }
+                if (typeof d.settings.announceDistanceM === 'number' && !isNaN(d.settings.announceDistanceM)) {
+                    appSettings.announceDistanceM = Math.max(0, d.settings.announceDistanceM);
+                }
+                if (typeof d.settings.announceStop === 'boolean') appSettings.announceStop = d.settings.announceStop;
+                if (typeof d.settings.announceArrival === 'boolean') appSettings.announceArrival = d.settings.announceArrival;
+                if (typeof d.settings.announceDeparture === 'boolean') appSettings.announceDeparture = d.settings.announceDeparture;
+                return;
+            }
+            if (typeof d.km !== 'number') return;
+            if (d.type === 'UPDATE_KM' || d.type === 'REAL_KM_UPDATE') {
+                const src = d.source || (d.lineKey ? d.lineKey.toUpperCase() : 'POST');
+                window.setRealKm(d.km, src);
+            }
+        });
+
+        window.addEventListener('storage', (event) => {
+            if (event.key === 'fl_app_settings' && event.newValue) {
+                loadSavedSettings();
+                return;
+            }
+            if (event.key !== 'fl_real_km' || !event.newValue) return;
+            try {
+                const parsed = JSON.parse(event.newValue);
+                if (parsed && typeof parsed.km === 'number') {
+                    window.setRealKm(parsed.km, parsed.lineKey ? parsed.lineKey.toUpperCase() : 'GPS');
+                }
+            } catch (err) {}
+        });
+
+        try {
+            const saved = localStorage.getItem('fl_real_km');
+            if (saved) {
+                const parsed = JSON.parse(saved);
+                if (parsed && typeof parsed.km === 'number' && !isNaN(parsed.km)) {
+                    state.lastRealKm = parsed.km;
+                    state.lastRealSource = parsed.lineKey ? parsed.lineKey.toUpperCase() : 'GPS';
+                }
+            }
+        } catch (err) {}
+
+        // Allinea subito lo stato iniziale di Avvia e Velocità alla modalità attiva (GPS)
+        setTrackingMode(state.useRealGps);
+
+        (async function autoLoadFlPdf() {
+            try {
+                const res = await fetch('fl_fnm.pdf');
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const buffer = await res.arrayBuffer();
+                await loadPdfBuffer(buffer, 'fl_fnm.pdf');
+            } catch (err) {
+                console.warn('Auto-load fl_fnm.pdf non riuscito:', err);
+                const h2 = emptyState.querySelector('h2');
+                if (h2) h2.textContent = 'Carica un PDF per iniziare';
+                setStatus('Pronto. Carica un Fascicolo Linea o una Scheda Treno.');
+            }
+        })();
+    </script>
+</body>
+</html>
